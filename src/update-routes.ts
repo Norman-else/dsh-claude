@@ -145,16 +145,37 @@ export function compareVersions(left: string, right: string): number {
   return aPre.localeCompare(bPre, 'en', { numeric: true })
 }
 
+interface RegistryVersionManifest {
+  version: string
+  dist: {
+    integrity: string
+    tarball: string
+    shasum: string
+  }
+}
+
 async function registryLatest(signal: AbortSignal): Promise<string> {
   const response = await fetch('https://registry.npmjs.org/%40norman-else%2Fdsh-claude', {
     headers: { accept: 'application/vnd.npm.install-v1+json' },
     signal,
   })
   if (!response.ok) throw new Error(`npm registry returned HTTP ${response.status}`)
-  const payload = await response.json() as { 'dist-tags'?: { latest?: unknown } }
+  const payload = await response.json() as { 'dist-tags'?: { latest?: unknown }; versions?: Record<string, RegistryVersionManifest> }
   const latest = payload['dist-tags']?.latest
   if (typeof latest !== 'string') throw new Error('npm registry response has no latest version')
   parseVersion(latest)
+  // Verify integrity of the latest version
+  if (payload.versions && typeof payload.versions[latest] === 'object') {
+    const versionManifest = payload.versions[latest]
+    if (typeof versionManifest.dist?.integrity !== 'string') {
+      throw new Error('npm registry response missing integrity for latest version')
+    }
+    // The integrity field is a Subresource Integrity string (e.g., "sha512-...")
+    // We verify it's a valid SRI format
+    if (!/^sha(256|384|512)-[A-Za-z0-9+/]+=*$/u.test(versionManifest.dist.integrity)) {
+      throw new Error('npm registry response has invalid integrity format')
+    }
+  }
   return latest
 }
 

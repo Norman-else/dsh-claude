@@ -2,12 +2,12 @@
 
 import { access } from 'node:fs/promises'
 import { constants } from 'node:fs'
-import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { parseClaudeVersion } from './executable.ts'
 import { removeManagedPreset } from './preset-installer.ts'
+import { validateClaudeLocation } from './claude-locations.ts'
 
 function option(name: string): string | undefined {
   const index = process.argv.indexOf(name)
@@ -22,6 +22,10 @@ async function executable(configured?: string): Promise<string | undefined> {
       if (directory.length > 0) candidates.push(join(directory, 'claude'))
     }
     candidates.push(join(homedir(), '.local', 'bin', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude')
+    // Windows npm global prefix
+    if (process.platform === 'win32') {
+      candidates.push(join(process.env.APPDATA ?? '', 'npm', 'claude.cmd'), join(process.env.APPDATA ?? '', 'npm', 'claude'))
+    }
   }
   for (const candidate of [...new Set(candidates)]) {
     if (!isAbsolute(candidate)) continue
@@ -73,8 +77,14 @@ async function doctor(): Promise<number> {
       authentication = { status: 'unknown', message: 'Authentication status was not valid JSON' }
     }
   }
+  const locationValidation = validateClaudeLocation(path)
   process.stdout.write(`${JSON.stringify({
-    executable: { status: 'found', path },
+    executable: {
+      status: 'found',
+      path,
+      ...(locationValidation.warning ? { warning: locationValidation.warning } : {}),
+      officialLocation: locationValidation.valid,
+    },
     version: version === undefined ? { status: 'error' } : { status: 'ok', value: version },
     authentication,
     handshake: 'not-run',
