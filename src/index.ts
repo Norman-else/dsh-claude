@@ -585,7 +585,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       if (branch !== undefined) cleanedLinked.add(`${path}\0${branch}`)
     })
     registerRepositoryFileRoute(webCtx, repositoryStatus)
-    registerJiraRoute(webCtx, new JiraService())
+    registerJiraRoute(webCtx, new JiraService({ credentials: webCtx.credentials }))
     const repositoryActions = new RepositoryActionService(subprocess, supervisorConfig.executablePath, cwd => repositoryStatus.invalidate(cwd))
     /** Checkouts besides its own a session's routes may act on: every root a
      *  projection sweep has ever vouched for, so a transient probe failure in

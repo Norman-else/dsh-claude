@@ -1,7 +1,5 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import {
@@ -10,6 +8,7 @@ import {
   type SubprocessHandle,
   type SubprocessRuntime,
 } from '@deepseek-ai/dsh-subprocess'
+import { validateClaudeLocation } from './claude-locations.ts'
 
 export const CLAUDE_PROCESS_GRACE_MS = 2_000
 export const CLAUDE_STDERR_TAIL_BYTES = 32 * 1024
@@ -113,6 +112,13 @@ export function createManagedClaudeSpawner(
   executablePath: string,
   observe?: SpawnObserver,
 ): (options: SpawnOptions) => SpawnedProcess {
+  // Validate the executable path at spawner creation time
+  const locationValidation = validateClaudeLocation(executablePath)
+  if (!locationValidation.valid && locationValidation.warning) {
+    // Log warning but don't fail - allow custom locations with explicit configuration
+    console.warn(`[dsh-claude] ${locationValidation.warning}`)
+  }
+
   return options => {
     if (options.command !== executablePath) {
       throw new Error(`dsh-claude: SDK requested unexpected executable ${JSON.stringify(options.command)}`)

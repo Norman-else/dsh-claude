@@ -2,19 +2,28 @@ import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import type { CredentialProvider, CredentialRef } from '@deepseek-ai/dsh-credentials'
 
 const REQUEST_TIMEOUT_MS = 15_000
 const MAX_RESULTS = 20
 const MAX_QUERY_CHARS = 200
 const MAX_STORE_BYTES = 64 * 1024
 
+/** Input for connecting to Jira; the API token is stored in the credential provider. */
 export interface JiraConnectionInput {
   readonly siteUrl: string
   readonly email: string
+  /** The Jira API token value. This is written to the credential provider and never persisted in the plugin store. */
   readonly apiToken: string
 }
 
-interface JiraStore extends JiraConnectionInput {
+/** Credential reference used to store/retrieve the Jira API token. */
+const JIRA_API_TOKEN_REF = 'JIRA_API_TOKEN' as CredentialRef
+
+/** Stored connection state; never carries the API token. */
+interface JiraStore {
+  readonly siteUrl: string
+  readonly email: string
   readonly displayName?: string
   readonly accountId?: string
 }
@@ -38,6 +47,7 @@ export interface JiraTicket {
 export interface JiraServiceOptions {
   readonly storePath?: string
   readonly fetch?: typeof fetch
+  readonly credentials?: CredentialProvider
 }
 
 export class JiraError extends Error {
@@ -138,14 +148,16 @@ function statusOf(store: JiraStore | undefined): JiraStatus {
   }
 }
 
-/** Jira Cloud access through the user's API token (Basic auth). */
+/** Jira Cloud access through the user's API token (Basic auth). The token is stored in the credential provider. */
 export class JiraService {
   readonly #storePath: string
   readonly #fetch: typeof fetch
+  readonly #credentials: CredentialProvider | undefined
 
   constructor(options: JiraServiceOptions = {}) {
     this.#storePath = options.storePath ?? dshHomePath('plugins', 'dsh-claude', 'jira.json')
     this.#fetch = options.fetch ?? globalThis.fetch
+    this.#credentials = options.credentials
   }
 
   async status(): Promise<JiraStatus> {
@@ -159,12 +171,18 @@ export class JiraService {
     if (email.length === 0 || email.length > 320 || apiToken.length === 0 || apiToken.length > 4_096) {
       throw new JiraError('invalid-credentials', 'An account email and API token are required.')
     }
-    const connection = { siteUrl, email, apiToken }
+    if (this.#credentials === undefined) {
+      throw new JiraError('credentials-unavailable', 'Credential provider is not configured.')
+    }
+    // Store the API token in the credential provider
+    await this.#credentials.set(JIRA_API_TOKEN_REF, apiToken)
+    const connection = { siteUrl, email }
     const myself = record(await this.#json(connection, '/rest/api/3/myself'))
     const displayName = typeof myself?.displayName === 'string' ? myself.displayName : undefined
     const accountId = typeof myself?.accountId === 'string' ? myself.accountId : undefined
     const store: JiraStore = {
-      ...connection,
+      siteUrl,
+      email,
       ...(displayName === undefined ? {} : { displayName }),
       ...(accountId === undefined ? {} : { accountId }),
     }
@@ -190,6 +208,9 @@ export class JiraService {
 
   async disconnect(): Promise<void> {
     await rm(this.#storePath, { force: true })
+    if (this.#credentials !== undefined) {
+      await this.#credentials.unset(JIRA_API_TOKEN_REF)
+    }
   }
 
   async search(query: string): Promise<readonly JiraTicket[]> {
@@ -221,14 +242,25 @@ export class JiraService {
     return keys.length === 0 ? buildJql(query) : keyJql(keys)
   }
 
-  async #json(connection: JiraConnectionInput, path: string, init: { method?: 'GET' | 'PUT'; body?: unknown } = {}): Promise<unknown> {
+  async #json(store: JiraStore, path: string, init: { method?: 'GET' | 'PUT'; body?: unknown } = {}): Promise<unknown> {
+    // Resolve the API token from the credential provider at request time
+    let apiToken: string
+    if (this.#credentials === undefined) {
+      throw new JiraError('credentials-unavailable', 'Credential provider is not configured.')
+    }
+    const resolved = await this.#credentials.resolve(JIRA_API_TOKEN_REF)
+    if (resolved === undefined) {
+      throw new JiraError('unauthorized', 'Jira API token is not configured.')
+    }
+    apiToken = resolved.value
+
     let response: Response
     try {
-      response = await this.#fetch(`${connection.siteUrl}${path}`, {
+      response = await this.#fetch(`${store.siteUrl}${path}`, {
         method: init.method ?? 'GET',
         headers: {
           accept: 'application/json',
-          authorization: `Basic ${Buffer.from(`${connection.email}:${connection.apiToken}`).toString('base64')}`,
+          authorization: `Basic ${Buffer.from(`${store.email}:${apiToken}`).toString('base64')}`,
           ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
@@ -258,11 +290,10 @@ export class JiraService {
     }
     if (Buffer.byteLength(text) > MAX_STORE_BYTES) return undefined
     const input = record(JSON.parse(text))
-    if (input === undefined || typeof input.siteUrl !== 'string' || typeof input.email !== 'string' || typeof input.apiToken !== 'string') return undefined
+    if (input === undefined || typeof input.siteUrl !== 'string' || typeof input.email !== 'string') return undefined
     return {
       siteUrl: input.siteUrl,
       email: input.email,
-      apiToken: input.apiToken,
       ...(typeof input.displayName === 'string' ? { displayName: input.displayName } : {}),
       ...(typeof input.accountId === 'string' ? { accountId: input.accountId } : {}),
     }

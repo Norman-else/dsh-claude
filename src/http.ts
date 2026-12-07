@@ -5,7 +5,7 @@ import { deadline } from '@deepseek-ai/dsh-timeout'
 import { ROUTE_BUDGET_MS, type RouteBudget } from './plugin-budget.ts'
 
 /** Accept only loopback, same-origin browser requests to plugin-private routes. */
-export function trustedRequest(req: IncomingMessage): boolean {
+export function trustedRequest(req: IncomingMessage, webServerPort?: number): boolean {
   const remote = req.socket.remoteAddress
   if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') return false
   const site = req.headers['sec-fetch-site']
@@ -14,6 +14,17 @@ export function trustedRequest(req: IncomingMessage): boolean {
   if (host === undefined) return false
   const authority = /^(?:127\.0\.0\.1|\[?::1\]?|localhost)(?::\d+)?$/i
   if (!authority.test(host)) return false
+  // Validate the port matches the DSH web server port (if configured)
+  // Use URL parser to correctly handle IPv6 addresses (e.g., [::1]:3080)
+  if (webServerPort !== undefined) {
+    try {
+      const u = new URL(`http://${host}`)
+      if (u.port && Number(u.port) !== webServerPort) return false
+    } catch {
+      // If URL parsing fails, fall back to rejecting the request
+      return false
+    }
+  }
   const origin = req.headers.origin
   if (origin === undefined) return true
   try {
@@ -165,7 +176,8 @@ export function registerPluginRoute(ctx: Context, route: PluginRoute): void {
       if (!isPluginMethod(method) || !route.methods.includes(method)) {
         return json(res, 405, { error: 'method not allowed' })
       }
-      if (!trustedRequest(req)) return json(res, 403, { error: 'forbidden' })
+      const webServerPort = ctx.webServer.port
+      if (!trustedRequest(req, webServerPort)) return json(res, 403, { error: 'forbidden' })
       // Before any await: a disconnect during setup must still cancel.
       const aborted = new AbortController()
       const abort = (): void => { aborted.abort() }
