@@ -48,7 +48,8 @@ import { linkedRepositoryShown, touchedFilePaths, touchedPullRequests, touchedRe
 import { SessionRootLedger } from './session-root-ledger.ts'
 import { ReviewCommentStore } from './review-comments.ts'
 import { registerClaudeUpdateRoutes } from './update-routes.ts'
-import { canonicalClaudeModelId, claudeModelRow, claudeModelValue, ensureClaudeModels, probeClaudeModels } from './model-catalog.ts'
+import { canonicalClaudeModelId, claudeModelRow, claudeModelValue, configureClaudeGateway, ensureClaudeModels, probeClaudeModels } from './model-catalog.ts'
+import { detectClaudeGateway } from './gateway-models.ts'
 import { withElectronNodeRunner } from './windows-job-runner.ts'
 import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './system-proxy.ts'
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage } from './plan-usage.ts'
@@ -226,6 +227,10 @@ export function mountClaudeMetadata(
 }
 
 export async function apply(ctx: Context, config: Config): Promise<void> {
+  // A third-party gateway (ANTHROPIC_BASE_URL outside anthropic.com) serves
+  // its own model ids, not Anthropic's lineup. Read the same environment the
+  // Claude CLI reads; official endpoints leave the CLI-reported catalog alone.
+  configureClaudeGateway(detectClaudeGateway())
   // Every subprocess this plugin starts goes through one runtime so the
   // Desktop 2.0.7 Windows Job runner workaround applies to all of them, and so
   // each inherits the system proxy when the Host passes none (see
@@ -317,6 +322,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         currentSelection(): { provider: string; model: string; reasoningEffort?: string }
         saveSelection(next: { provider: string; model: string; reasoningEffort?: string }): Promise<void>
       } | undefined
+      supervisorConfig.defaultModel = canonicalClaudeModelId(supervisorConfig.defaultModel)
       const current = defaults?.currentSelection()
       if (defaults === undefined || current === undefined || !(CLAUDE_CODE_PROVIDER_IDS as readonly string[]).includes(current.provider)) return
       const model = canonicalClaudeModelId(current.model)

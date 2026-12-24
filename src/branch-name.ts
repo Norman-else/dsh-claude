@@ -5,6 +5,7 @@
  *  a throwaway Haiku turn compresses it into a slug. Naming is a nicety: every
  *  failure here returns `undefined` and the caller keeps its timestamped name. */
 import { query as claudeQuery, type Options as ClaudeOptions, type Query } from '@anthropic-ai/claude-agent-sdk'
+import { gatewaySafeClaudeModel } from './model-catalog.ts'
 
 /** Cheapest model that can translate and compress a sentence. */
 export const BRANCH_SUMMARY_MODEL = 'haiku'
@@ -80,7 +81,7 @@ export async function summarizeBranchSlug(
       options: {
         cwd: process.cwd(),
         abortController: lifetime,
-        model: BRANCH_SUMMARY_MODEL,
+        model: gatewaySafeClaudeModel(BRANCH_SUMMARY_MODEL),
         allowedTools: [],
         settingSources: ['user', 'project', 'local'],
         maxTurns: 1,

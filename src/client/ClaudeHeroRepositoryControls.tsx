@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconBranchOutlineRegular, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconRefreshOutlineRegular, IconSearchOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -189,6 +189,15 @@ function TicketIcon() {
   )
 }
 
+type MenuBox = {
+  left: number
+  width: number
+  top?: number
+  bottom?: number
+  maxHeight: number
+  maxListHeight: number
+}
+
 export function ClaudeHeroRepositoryCapsule({
   branches, selected, worktree, busy, menuOpen, worktreeLabel, searchPlaceholder, emptySearchLabel,
   refreshLabel, refreshing, refreshNotice, worktreeLocked = false,
@@ -213,39 +222,83 @@ export function ClaudeHeroRepositoryCapsule({
   onWorktreeChange: (checked: boolean) => void
 }) {
   const pickerRef = useRef<HTMLSpanElement>(null)
+  const menuRef = useRef<HTMLSpanElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const activeSourceRef = useRef<'keyboard' | 'hover'>('keyboard')
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [menuBox, setMenuBox] = useState<MenuBox | null>(null)
   const [refreshHovered, setRefreshHovered] = useState(false)
   const [worktreeHovered, setWorktreeHovered] = useState(false)
   const [worktreeFocused, setWorktreeFocused] = useState(false)
   const ordered = useMemo(() => selectedBranchFirst(branches, selected), [branches, selected])
   const filtered = useMemo(() => filterRepositoryBranches(ordered, query), [ordered, query])
 
+  /** Measure the trigger and choose a fixed-position card inside the viewport.
+   *  The card is portalled to body so the hero's scrollport, the composer card
+   *  and any overflow/stacking ancestor can neither clip it nor steal its wheel. */
+  const measureMenuBox = useCallback((): MenuBox => {
+    const trigger = pickerRef.current?.querySelector<HTMLElement>('button[aria-haspopup="menu"]')
+    const vw = typeof window === 'undefined' ? 1024 : window.innerWidth || 1024
+    const vh = typeof window === 'undefined' ? 768 : window.innerHeight || 768
+    const margin = 12
+    const gap = 6
+    if (trigger === null || trigger === undefined) {
+      return { left: margin, width: Math.min(280, Math.max(160, vw - margin * 2)), top: margin, maxHeight: Math.max(140, vh - margin * 2), maxListHeight: 170 }
+    }
+    const rect = trigger.getBoundingClientRect()
+    const width = Math.min(280, Math.max(160, vw - margin * 2))
+    const left = Math.max(margin, Math.min(rect.left, Math.max(margin, vw - margin - width)))
+    const spaceBelow = vh - rect.bottom - gap - margin
+    const spaceAbove = rect.top - gap - margin
+    const above = spaceBelow < 220 && spaceAbove > spaceBelow
+    const available = Math.max(140, Math.floor(Math.min(vh - margin * 2, above ? spaceAbove : spaceBelow)))
+    return {
+      left: Math.round(left),
+      width,
+      ...(above
+        ? { bottom: Math.round(Math.max(margin, vh - rect.top + gap)) }
+        : { top: Math.round(rect.bottom + gap) }),
+      maxHeight: available,
+      maxListHeight: Math.max(72, Math.min(320, available - 52)),
+    }
+  }, [])
+
   useEffect(() => {
     if (!menuOpen) {
       setQuery('')
       setActiveIndex(0)
+      setMenuBox(null)
       return
     }
     setActiveIndex(0)
+    setMenuBox(measureMenuBox())
     searchRef.current?.focus()
     const closeOnOutsidePointer = (event: PointerEvent): void => {
-      if (event.target instanceof Node && pickerRef.current?.contains(event.target) !== true) onMenuOpenChange(false)
+      if (!(event.target instanceof Node)) return
+      if (pickerRef.current?.contains(event.target) === true) return
+      if (menuRef.current?.contains(event.target) === true) return
+      onMenuOpenChange(false)
     }
+    const reposition = (): void => { setMenuBox(measureMenuBox()) }
     document.addEventListener('pointerdown', closeOnOutsidePointer)
+    window.addEventListener('resize', reposition)
+    window.addEventListener('scroll', reposition, true)
     return () => {
       document.removeEventListener('pointerdown', closeOnOutsidePointer)
+      window.removeEventListener('resize', reposition)
+      window.removeEventListener('scroll', reposition, true)
     }
-  }, [menuOpen, onMenuOpenChange])
+  }, [menuOpen, onMenuOpenChange, measureMenuBox])
 
   useEffect(() => {
+    activeSourceRef.current = 'keyboard'
     setActiveIndex(0)
   }, [query])
 
   useEffect(() => {
-    if (menuOpen) optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+    if (menuOpen && activeSourceRef.current !== 'hover') optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex, menuOpen])
 
   const chooseActive = (): void => {
@@ -256,6 +309,7 @@ export function ClaudeHeroRepositoryCapsule({
   const handleMenuKeyDown = (event: ReactKeyboardEvent): void => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       event.preventDefault()
+      activeSourceRef.current = 'keyboard'
       const key = event.key as 'ArrowDown' | 'ArrowUp' | 'Home' | 'End'
       setActiveIndex(current => branchMenuNavigationIndex(current, filtered.length, key))
     } else if (event.key === 'Enter') {
@@ -276,14 +330,34 @@ export function ClaudeHeroRepositoryCapsule({
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           disabled={busy}
-          onClick={() => { onMenuOpenChange(!menuOpen) }}
+          onClick={() => {
+            if (!menuOpen) setMenuBox(measureMenuBox())
+            onMenuOpenChange(!menuOpen)
+          }}
         >
           <IconBranchOutlineRegular />
           <span style={styles.heroBranchName}>{selected}</span>
           <IconChevronDownOutlineRegular />
         </button>
-        {menuOpen ? (
-          <span role="menu" aria-activedescendant={filtered[activeIndex] === undefined ? undefined : `claude-branch-option-${activeIndex}`} style={styles.heroBranchMenu} onKeyDown={handleMenuKeyDown}>
+        {menuOpen && typeof document !== 'undefined' ? createPortal((
+          <span
+            ref={menuRef}
+            role="menu"
+            aria-activedescendant={filtered[activeIndex] === undefined ? undefined : `claude-branch-option-${activeIndex}`}
+            style={{
+              ...styles.heroBranchMenu,
+              position: 'fixed',
+              top: menuBox === null ? 0 : menuBox.top ?? 'auto',
+              bottom: menuBox?.bottom ?? 'auto',
+              left: menuBox === null ? 0 : menuBox.left,
+              right: 'auto',
+              width: menuBox === null ? styles.heroBranchMenu.width : menuBox.width,
+              maxHeight: menuBox === null ? 'none' : menuBox.maxHeight,
+              visibility: menuBox === null ? 'hidden' : 'visible',
+              zIndex: 1200,
+            }}
+            onKeyDown={handleMenuKeyDown}
+          >
             <span style={styles.heroBranchSearchRow}>
               <label style={{ ...styles.heroBranchSearch, ...styles.heroBranchSearchGrow }}>
                 <IconSearchOutlineRegular />
@@ -326,7 +400,7 @@ export function ClaudeHeroRepositoryCapsule({
                 {refreshNotice.text}
               </span>
             )}
-            <span style={styles.heroBranchList}>
+            <span style={{ ...styles.heroBranchList, maxHeight: menuBox === null ? styles.heroBranchList.maxHeight : menuBox.maxListHeight }}>
               {filtered.length === 0 ? <span style={styles.heroBranchEmpty}>{emptySearchLabel}</span> : filtered.map((branch, index) => (
                 <button
                   ref={element => { optionRefs.current[index] = element }}
@@ -337,7 +411,10 @@ export function ClaudeHeroRepositoryCapsule({
                   aria-current={branch === selected ? 'true' : undefined}
                   data-active={index === activeIndex ? 'true' : undefined}
                   style={{ ...styles.heroBranchItem, ...(index === activeIndex ? styles.heroBranchItemActive : {}) }}
-                  onMouseEnter={() => { setActiveIndex(index) }}
+                  onMouseEnter={() => {
+                    activeSourceRef.current = 'hover'
+                    setActiveIndex(index)
+                  }}
                   onClick={() => { onSelect(branch) }}
                 >
                   <span style={styles.heroBranchItemName}>{branch}</span>
@@ -346,7 +423,7 @@ export function ClaudeHeroRepositoryCapsule({
               ))}
             </span>
           </span>
-        ) : null}
+        ), document.body) : null}
       </span>
       <span aria-hidden="true" style={styles.heroRepositoryDivider} />
       <button

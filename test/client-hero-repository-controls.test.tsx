@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createRoot, type Root } from 'react-dom/client'
+import { act } from 'react-dom/test-utils'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
   const { cloneElement } = await import('react')
@@ -31,6 +34,54 @@ import {
 import { retainsClaudeHeroPortal } from '../src/client/hero-dom-bridge.ts'
 import type { JiraTicket } from '../src/client/jira-api.ts'
 import { en, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
+
+declare global {
+  // eslint-disable-next-line no-var
+  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined
+}
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+// jsdom has no layout, so the menu's scroll-into-view of the active row throws.
+Element.prototype.scrollIntoView = vi.fn()
+
+let mountedRoot: Root | undefined
+
+function mountCapsule(props: Partial<Parameters<typeof ClaudeHeroRepositoryCapsule>[0]> = {}): { container: HTMLElement; menu: HTMLElement } {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  mountedRoot = root
+  act(() => {
+    root.render(<ClaudeHeroRepositoryCapsule
+      branches={['main', 'feature/payments']}
+      selected="main"
+      worktree={false}
+      busy={false}
+      menuOpen
+      worktreeLabel="Worktree"
+      searchPlaceholder="Search branches"
+      emptySearchLabel="No matching branches"
+      refreshLabel="Refresh remote branches"
+      refreshing={false}
+      onRefresh={vi.fn()}
+      onMenuOpenChange={vi.fn()}
+      onSelect={vi.fn()}
+      onWorktreeChange={vi.fn()}
+      {...props}
+    />)
+  })
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')
+  if (menu === null) throw new Error('the branch menu is missing')
+  return { container, menu }
+}
+
+afterEach(() => {
+  if (mountedRoot !== undefined) {
+    act(() => { mountedRoot?.unmount() })
+    mountedRoot = undefined
+  }
+  document.body.innerHTML = ''
+})
 
 describe('Claude hero repository capsule', () => {
   it('uses DSH menu and custom checkbox semantics without native form controls', () => {
@@ -65,106 +116,60 @@ describe('Claude hero repository capsule', () => {
     expect(markup).not.toContain('>分支<')
   })
 
-  it('renders a searchable menu with a five-row scrolling limit', () => {
-    const markup = renderToStaticMarkup(<ClaudeHeroRepositoryCapsule
-      branches={['main', 'feature/a', 'feature/b', 'feature/c', 'feature/d', 'feature/e']}
-      selected="main"
-      worktree={false}
-      busy={false}
-      menuOpen
-      worktreeLabel="Worktree"
-      searchPlaceholder="Search branches"
-      emptySearchLabel="No matching branches"
-      refreshLabel="Refresh remote branches"
-      refreshing={false}
-      onRefresh={vi.fn()}
-      onMenuOpenChange={vi.fn()}
-      onSelect={vi.fn()}
-      onWorktreeChange={vi.fn()}
-    />)
+  it('renders a searchable menu portalled to body with its own scrolling viewport', () => {
+    const { container, menu } = mountCapsule({
+      branches: ['main', 'feature/a', 'feature/b', 'feature/c', 'feature/d', 'feature/e'],
+    })
 
-    expect(markup).toContain('type="search"')
-    expect(markup).toContain('aria-label="Search branches"')
-    expect(markup).toContain('max-height:170px')
-    expect(markup).toContain('overflow-y:auto')
+    // The hero's scrollport and stacking ancestors must not clip the card.
+    expect(menu.parentElement).toBe(document.body)
+    expect(container.contains(menu)).toBe(false)
+    expect(menu.style.position).toBe('fixed')
+    expect(menu.style.zIndex).toBe('1200')
+    expect(menu.querySelector('input[type="search"]')?.getAttribute('aria-label')).toBe('Search branches')
+    const list = menu.lastElementChild as HTMLElement
+    expect(list.style.overflowY).toBe('auto')
+    expect(parseInt(list.style.maxHeight, 10)).toBeLessThanOrEqual(320)
   })
 
   it('offers a refresh control that reports failure without dropping the loaded branches', () => {
-    const markup = renderToStaticMarkup(<ClaudeHeroRepositoryCapsule
-      branches={['main', 'origin/feature/a']}
-      selected="main"
-      worktree={false}
-      busy={false}
-      menuOpen
-      worktreeLabel="Worktree"
-      searchPlaceholder="Search branches"
-      emptySearchLabel="No matching branches"
-      refreshLabel="Refresh remote branches"
-      refreshing={false}
-      refreshNotice={{ tone: 'error', text: 'Git could not refresh remote references.' }}
-      onRefresh={vi.fn()}
-      onMenuOpenChange={vi.fn()}
-      onSelect={vi.fn()}
-      onWorktreeChange={vi.fn()}
-    />)
+    const { menu } = mountCapsule({
+      branches: ['main', 'origin/feature/a'],
+      refreshNotice: { tone: 'error', text: 'Git could not refresh remote references.' },
+    })
 
-    expect(markup).toContain('aria-label="Refresh remote branches"')
+    const refresh = menu.querySelector<HTMLButtonElement>('button[aria-label="Refresh remote branches"]')
+    expect(refresh).not.toBeNull()
     // The design system's bubble, not the browser's unstyled native one.
-    expect(markup).toContain('data-tooltip="Refresh remote branches"')
-    expect(markup).not.toContain('title="Refresh remote branches"')
-    expect(markup).toContain('role="alert"')
-    expect(markup).toContain('Git could not refresh remote references.')
+    expect(refresh?.getAttribute('data-tooltip')).toBe('Refresh remote branches')
+    expect(refresh?.hasAttribute('title')).toBe(false)
+    expect(menu.querySelector('[role="alert"]')?.textContent).toBe('Git could not refresh remote references.')
     // A failed fetch must leave the already-loaded branches selectable.
-    expect(markup).toContain('origin/feature/a')
-    expect(markup).not.toMatch(/aria-label="Refresh remote branches"[^>]*disabled/)
+    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map(item => item.textContent)).toContain('origin/feature/a')
+    expect(refresh?.disabled).toBe(false)
   })
 
   it('says a refresh happened even when it changed nothing', () => {
-    const markup = renderToStaticMarkup(<ClaudeHeroRepositoryCapsule
-      branches={['main']}
-      selected="main"
-      worktree={false}
-      busy={false}
-      menuOpen
-      worktreeLabel="Worktree"
-      searchPlaceholder="Search branches"
-      emptySearchLabel="No matching branches"
-      refreshLabel="Refresh remote branches"
-      refreshing={false}
-      refreshNotice={{ tone: 'done', text: 'Refreshed · 1 branch' }}
-      onRefresh={vi.fn()}
-      onMenuOpenChange={vi.fn()}
-      onSelect={vi.fn()}
-      onWorktreeChange={vi.fn()}
-    />)
+    const { menu } = mountCapsule({
+      branches: ['main'],
+      refreshNotice: { tone: 'done', text: 'Refreshed · 1 branch' },
+    })
 
     // An unchanged list is the common case; without this the click reads as dead.
-    expect(markup).toContain('role="status"')
-    expect(markup).toContain('Refreshed · 1 branch')
+    expect(menu.querySelector('[role="status"]')?.textContent).toBe('Refreshed · 1 branch')
   })
 
   it('disables the refresh control while the host is fetching', () => {
-    const markup = renderToStaticMarkup(<ClaudeHeroRepositoryCapsule
-      branches={['main']}
-      selected="main"
-      worktree={false}
-      busy={false}
-      menuOpen
-      worktreeLabel="Worktree"
-      searchPlaceholder="Search branches"
-      emptySearchLabel="No matching branches"
-      refreshLabel="Refresh remote branches"
-      refreshing
-      refreshNotice={{ tone: 'busy', text: 'Refreshing remote branches…' }}
-      onRefresh={vi.fn()}
-      onMenuOpenChange={vi.fn()}
-      onSelect={vi.fn()}
-      onWorktreeChange={vi.fn()}
-    />)
+    const { menu } = mountCapsule({
+      branches: ['main'],
+      refreshing: true,
+      refreshNotice: { tone: 'busy', text: 'Refreshing remote branches…' },
+    })
 
-    expect(markup).toMatch(/aria-label="Refresh remote branches"[^>]*disabled/)
-    expect(markup).toContain('aria-busy="true"')
-    expect(markup).toContain('Refreshing remote branches…')
+    const refresh = menu.querySelector<HTMLButtonElement>('button[aria-label="Refresh remote branches"]')
+    expect(refresh?.disabled).toBe(true)
+    expect(refresh?.getAttribute('aria-busy')).toBe('true')
+    expect(menu.querySelector('[role="status"]')?.textContent).toBe('Refreshing remote branches…')
   })
 
   it('keeps the chosen branch across a refresh unless the prune removed it', () => {

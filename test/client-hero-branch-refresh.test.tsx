@@ -56,8 +56,9 @@ function mount(props: Partial<Parameters<typeof ClaudeHeroRepositoryCapsule>[0]>
   return container
 }
 
-function refreshControl(container: HTMLElement): HTMLButtonElement {
-  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Refresh remote branches"]')
+function refreshControl(): HTMLButtonElement {
+  // The menu is portalled to document.body so the hero's scrollport cannot clip it.
+  const button = document.querySelector<HTMLButtonElement>('button[aria-label="Refresh remote branches"]')
   if (button === null) throw new Error('the refresh control is missing')
   return button
 }
@@ -73,16 +74,16 @@ afterEach(() => {
 describe('branch menu refresh control', () => {
   it('runs the refresh handler on a real click', () => {
     const onRefresh = vi.fn()
-    const container = mount({ onRefresh })
+    mount({ onRefresh })
 
-    act(() => { refreshControl(container).dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    act(() => { refreshControl().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
 
     expect(onRefresh).toHaveBeenCalledTimes(1)
   })
 
   it('answers the pointer the way every other control in the capsule does', () => {
-    const container = mount()
-    const button = refreshControl(container)
+    mount()
+    const button = refreshControl()
     const resting = button.getAttribute('style')
 
     act(() => { button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })

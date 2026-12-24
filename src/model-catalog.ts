@@ -25,6 +25,7 @@ import {
   type Query,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
+import { fetchGatewayModels, type ClaudeGateway, type ClaudeGatewayModel } from './gateway-models.ts'
 
 /** One selectable model, in the shape the adapter advertises to DSH. */
 export interface ClaudeModelRow {
@@ -107,6 +108,70 @@ function projectModel(row: ModelInfo, id: string): ClaudeModelRow {
 let latest: readonly ClaudeModelRow[] | undefined
 let inflight: Promise<readonly ClaudeModelRow[]> | undefined
 
+/** A third-party gateway, when one is configured. Undefined keeps the
+ *  official Claude Code path byte-for-byte. */
+let gateway: ClaudeGateway | undefined
+let gatewayRows: readonly ClaudeModelRow[] | undefined
+let gatewayInflight: Promise<readonly ClaudeModelRow[]> | undefined
+let gatewayGeneration = 0
+
+function gatewayDefaultId(current: ClaudeGateway): string {
+  if (current.defaultModel.length > 0) return current.defaultModel
+  return gatewayRows?.[0]?.id ?? 'default'
+}
+
+function gatewayFallbackRows(current: ClaudeGateway): readonly ClaudeModelRow[] {
+  const id = current.defaultModel.length > 0 ? current.defaultModel : 'default'
+  return [{ id, value: id, name: id === 'default' ? 'Default (recommended)' : id, description: '' }]
+}
+
+function gatewayModelRows(models: readonly ClaudeGatewayModel[], current: ClaudeGateway): readonly ClaudeModelRow[] {
+  // The gateway's own ids are both the selector id and the dispatch value:
+  // unlike Anthropic's lineup there is no alias vocabulary to keep stable.
+  const rows: ClaudeModelRow[] = models.map(model => ({
+    id: model.id,
+    value: model.id,
+    name: model.name ?? model.id,
+    description: model.description ?? '',
+  }))
+  if (current.defaultModel.length > 0 && !rows.some(row => row.id === current.defaultModel)) {
+    rows.unshift({ id: current.defaultModel, value: current.defaultModel, name: current.defaultModel, description: '' })
+  }
+  return rows.length === 0 ? gatewayFallbackRows(current) : rows
+}
+
+/**
+ * Point the catalog at a third-party gateway, or back at Anthropic with
+ * `undefined`. Called once at Host start before the catalog is read.
+ */
+export function configureClaudeGateway(next: ClaudeGateway | undefined): void {
+  gatewayGeneration += 1
+  gateway = next
+  gatewayRows = undefined
+  gatewayInflight = undefined
+  latest = undefined
+  inflight = undefined
+}
+
+function ensureGatewayModels(current: ClaudeGateway): Promise<readonly ClaudeModelRow[]> {
+  if (gatewayRows !== undefined) return Promise.resolve(gatewayRows)
+  if (gatewayInflight !== undefined) return gatewayInflight
+  const generation = gatewayGeneration
+  gatewayInflight = fetchGatewayModels(current)
+    .then(models => {
+      const rows = gatewayModelRows(models, current)
+      // An empty answer means the endpoint did not serve a model list; keep
+      // the fallback ad hoc so the next catalog load asks again.
+      if (generation === gatewayGeneration && models.length > 0) gatewayRows = rows
+      return rows
+    })
+    .catch(() => gatewayFallbackRows(current))
+    .finally(() => {
+      if (generation === gatewayGeneration) gatewayInflight = undefined
+    })
+  return gatewayInflight
+}
+
 /**
  * Learn the lineup from one session's initialize response.
  * @param models - the CLI's own `/model` rows; an empty list is ignored so a
@@ -138,7 +203,7 @@ function reservedAliases(models: readonly ModelInfo[]): Set<string> {
 }
 
 export function recordClaudeModels(models: readonly ModelInfo[]): void {
-  if (models.length === 0) return
+  if (gateway !== undefined || models.length === 0) return
   const taken = new Set<string>()
   const reserved = reservedAliases(models)
   latest = withStableAliases(models.map(row => {
@@ -158,10 +223,12 @@ export function recordClaudeModels(models: readonly ModelInfo[]): void {
 /** The lineup to advertise: whatever the CLI last reported, else the seed. */
 /** Whether the catalog is the CLI's reported lineup rather than the seed. */
 export function claudeLineupKnown(): boolean {
+  if (gateway !== undefined) return gatewayRows !== undefined
   return latest !== undefined
 }
 
 export function latestClaudeModels(): readonly ClaudeModelRow[] {
+  if (gateway !== undefined) return gatewayRows ?? gatewayFallbackRows(gateway)
   return latest ?? SEED
 }
 
@@ -232,6 +299,7 @@ export async function probeClaudeModels(
  * @returns the rows to advertise, never rejecting.
  */
 export function ensureClaudeModels(probe: () => Promise<readonly ModelInfo[]>): Promise<readonly ClaudeModelRow[]> {
+  if (gateway !== undefined) return ensureGatewayModels(gateway)
   if (latest !== undefined) return Promise.resolve(latest)
   inflight ??= probe()
     .then(models => { recordClaudeModels(models) })
@@ -269,7 +337,10 @@ export function claudeModelRow(id: string): ClaudeModelRow | undefined {
  * change which model runs.
  */
 export function canonicalClaudeModelId(id: string): string {
-  return claudeModelRow(id)?.id ?? id
+  const row = claudeModelRow(id)
+  if (row !== undefined) return row.id
+  if (gateway !== undefined) return gatewayDefaultId(gateway)
+  return id
 }
 
 /**
@@ -280,11 +351,27 @@ export function canonicalClaudeModelId(id: string): string {
  *   session persisted before this plugin aliased anything already holds one.
  */
 export function claudeModelValue(id: string): string {
-  return claudeModelRow(id)?.value ?? id
+  const row = claudeModelRow(id)
+  if (row !== undefined) return row.value
+  if (gateway !== undefined) return gatewayDefaultId(gateway)
+  return id
+}
+
+/**
+ * The model to hand the CLI for an auxiliary call that asks for an Anthropic
+ * shorthand (title, branch name, prompt assist). A gateway does not serve
+ * those aliases, so use its configured default model instead.
+ */
+export function gatewaySafeClaudeModel(alias: string): string {
+  return gateway === undefined ? alias : gatewayDefaultId(gateway)
 }
 
 /** Test seam: drop the learned lineup. */
 export function resetClaudeModels(): void {
   latest = undefined
   inflight = undefined
+  gatewayGeneration += 1
+  gateway = undefined
+  gatewayRows = undefined
+  gatewayInflight = undefined
 }
