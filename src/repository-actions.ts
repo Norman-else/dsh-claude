@@ -4,6 +4,7 @@ import type { SubprocessHandle, SubprocessRuntime } from '@deepseek-ai/dsh-subpr
 import { diffFuncnameArgs } from './diff-funcname.ts'
 import { detectRepositoryOperation } from './repository-status.ts'
 import { toolPathEnv } from './spawn.ts'
+import { gatewaySafeClaudeModel } from './model-catalog.ts'
 
 const MAX_OUTPUT_BYTES = 256 * 1024
 const MAX_PATCH_CHARS = 64 * 1024
@@ -39,13 +40,16 @@ const GENERATE_TIMEOUT_MS = 60_000
  *  where haiku starts to blur them, and sonnet costs only a second or two
  *  more. Extended thinking is off (see {@link GENERATE_ENV}): the naming call
  *  in prompts.ts measured it as most of a ten-second run. */
-const GENERATE_ARGUMENTS: readonly string[] = [
-  '-p',
-  '--model', 'sonnet',
-  '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-  '--setting-sources', 'project,local',
-  '--tools', '', '--output-format', 'text',
-]
+/** Built per call: which model a gateway serves is only known at runtime. */
+function generateArguments(): readonly string[] {
+  return [
+    '-p',
+    '--model', gatewaySafeClaudeModel('sonnet'),
+    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+    '--setting-sources', 'project,local',
+    '--tools', '', '--output-format', 'text',
+  ]
+}
 /** A CLI that stops honouring the variable is slow again, never wrong. */
 const GENERATE_ENV: Readonly<Record<string, string>> = { MAX_THINKING_TOKENS: '0' }
 
@@ -349,7 +353,7 @@ export class RepositoryActionService {
       `Diff:\n${patch.text}`,
     ].join('\n')
     try {
-      const result = await this.#run(this.#claudeExecutable, GENERATE_ARGUMENTS, preview.root, GENERATE_TIMEOUT_MS, MAX_OUTPUT_BYTES, GENERATE_ENV, prompt)
+      const result = await this.#run(this.#claudeExecutable, generateArguments(), preview.root, GENERATE_TIMEOUT_MS, MAX_OUTPUT_BYTES, GENERATE_ENV, prompt)
       return result.exitCode === 0 && !result.lossy ? normalizeCommitMessage(result.stdout, fallback) : fallback
     } catch {
       return fallback
@@ -399,7 +403,7 @@ export class RepositoryActionService {
       `Diff:\n${patch.text}`,
     ].join('\n')
     try {
-      const result = await this.#run(this.#claudeExecutable, GENERATE_ARGUMENTS, preview.root, GENERATE_TIMEOUT_MS, MAX_OUTPUT_BYTES, GENERATE_ENV, prompt)
+      const result = await this.#run(this.#claudeExecutable, generateArguments(), preview.root, GENERATE_TIMEOUT_MS, MAX_OUTPUT_BYTES, GENERATE_ENV, prompt)
       return (result.exitCode === 0 && !result.lossy ? parsePullRequestText(result.stdout) : undefined) ?? fallback
     } catch {
       return fallback

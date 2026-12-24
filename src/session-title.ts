@@ -9,6 +9,7 @@
  *  model provider still get a readable title, since the only model this plugin
  *  needs is the one it already runs. */
 import { query as claudeQuery, type Options as ClaudeOptions, type Query } from '@anthropic-ai/claude-agent-sdk'
+import { gatewaySafeClaudeModel } from './model-catalog.ts'
 
 /** Cheapest model that can summarize a sentence in the language it was written in. */
 export const SESSION_TITLE_MODEL = 'haiku'
@@ -75,7 +76,7 @@ export async function summarizeSessionTitle(
       options: {
         cwd: process.cwd(),
         abortController: lifetime,
-        model: SESSION_TITLE_MODEL,
+        model: gatewaySafeClaudeModel(SESSION_TITLE_MODEL),
         allowedTools: [],
         // Match conversation turns so the CLI can resolve settings-based authentication.
         settingSources: ['user', 'project', 'local'],

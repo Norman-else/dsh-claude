@@ -7,6 +7,7 @@ import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { CLAUDE_PROMPTS_PATH, CLAUDE_PROMPT_NAME_PATH, CLAUDE_PROMPT_REFINE_PATH } from './constants.ts'
 import { redactText } from './events.ts'
 import { registerPluginRoute } from './http.ts'
+import { gatewaySafeClaudeModel } from './model-catalog.ts'
 
 /** One prompt file as the composer menu sees it: the file name is the menu
  *  row, the body is what lands in the composer verbatim. */
@@ -214,7 +215,7 @@ export function promptRefinePrompt(draft: string): string {
 export function promptAssistArguments(): readonly string[] {
   return [
     '-p', '--output-format', 'text',
-    '--model', 'haiku',
+    '--model', gatewaySafeClaudeModel('haiku'),
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--tools', '',
   ]
